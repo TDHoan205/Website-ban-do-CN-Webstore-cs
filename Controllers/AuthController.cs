@@ -2,6 +2,8 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Webstore.Infrastructure;
 using Webstore.Models;
 using Webstore.Services;
 
@@ -33,6 +35,7 @@ namespace Webstore.Controllers
 
         [HttpPost]
         [ValidateAntiForgeryToken]
+        [EnableRateLimiting(RateLimitingSetup.AuthPolicy)]
         public async Task<IActionResult> Login(string username, string password, string? returnUrl = null)
         {
             ViewBag.ReturnUrl = returnUrl;
@@ -101,6 +104,7 @@ namespace Webstore.Controllers
 
         [HttpPost]
         [ValidateAntiForgeryToken]
+        [EnableRateLimiting(RateLimitingSetup.AuthPolicy)]
         public async Task<IActionResult> Register(Account input, string password)
         {
             if (string.IsNullOrWhiteSpace(password) || password.Length < 6)
@@ -159,6 +163,7 @@ namespace Webstore.Controllers
 
         [HttpPost]
         [ValidateAntiForgeryToken]
+        [EnableRateLimiting(RateLimitingSetup.AuthPolicy)]
         public async Task<IActionResult> ForgotPassword(string email)
         {
             bool isAjax = Request.Headers["X-Requested-With"] == "XMLHttpRequest";
@@ -217,6 +222,7 @@ namespace Webstore.Controllers
 
         [HttpPost]
         [ValidateAntiForgeryToken]
+        [EnableRateLimiting(RateLimitingSetup.AuthPolicy)]
         public async Task<IActionResult> ResetPassword(string email, string token, string newPassword, string confirmPassword)
         {
             bool isAjax = Request.Headers["X-Requested-With"] == "XMLHttpRequest";
