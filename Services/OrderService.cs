@@ -11,12 +11,14 @@ namespace Webstore.Services
         private readonly IOrderRepository _orderRepo;
         private readonly IRepository<OrderItem> _orderItemRepo;
         private readonly ICartService _cartService;
+        private readonly ApplicationDbContext _context;
 
-        public OrderService(IOrderRepository orderRepo, IRepository<OrderItem> orderItemRepo, ICartService cartService)
+        public OrderService(IOrderRepository orderRepo, IRepository<OrderItem> orderItemRepo, ICartService cartService, ApplicationDbContext context)
         {
             _orderRepo = orderRepo;
             _orderItemRepo = orderItemRepo;
             _cartService = cartService;
+            _context = context;
         }
 
         public async Task<Order> CreateOrderAsync(PlaceOrderRequest request, int? accountId, List<CartItem>? preloadedCartItems = null)
@@ -48,40 +50,92 @@ namespace Webstore.Services
                 throw new Exception("Không có sản phẩm nào để đặt hàng.");
             }
 
-            var order = new Order
+            // Chạy toàn bộ trong transaction: đơn hàng, chi tiết, tồn kho phải cùng thành công hoặc cùng rollback
+            // Dùng execution strategy vì DbContext có EnableRetryOnFailure
+            var strategy = _context.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync(async () =>
             {
-                AccountId = accountId,
-                OrderDate = DateTime.Now,
-                Status = "Pending",
-                CustomerName = request.CustomerName.Trim(),
-                CustomerPhone = request.CustomerPhone.Trim(),
-                CustomerAddress = request.CustomerAddress.Trim(),
-                Notes = request.Notes?.Trim(),
-                TotalAmount = cartItems.Sum(c => {
-                    var price = c.VariantId.HasValue && c.Variant != null ? c.Variant.Price : (c.Product?.Price ?? 0m);
-                    return price * c.Quantity;
-                })
-            };
-
-            await _orderRepo.AddAsync(order);
-            await _orderRepo.SaveChangesAsync();
-
-            foreach (var item in cartItems)
-            {
-                decimal unitPrice = item.VariantId.HasValue && item.Variant != null ? item.Variant.Price : (item.Product?.Price ?? 0m);
-
-                await _orderItemRepo.AddAsync(new OrderItem
+                await using var transaction = await _context.Database.BeginTransactionAsync();
+                try
                 {
-                    OrderId = order.OrderId,
-                    ProductId = item.ProductId,
-                    VariantId = item.VariantId,
-                    Quantity = item.Quantity,
-                    UnitPrice = Math.Round(unitPrice, 2)
-                });
-            }
+                var order = new Order
+                {
+                    AccountId = accountId,
+                    OrderDate = DateTime.Now,
+                    Status = "Pending",
+                    CustomerName = request.CustomerName.Trim(),
+                    CustomerPhone = request.CustomerPhone.Trim(),
+                    CustomerAddress = request.CustomerAddress.Trim(),
+                    Notes = request.Notes?.Trim(),
+                    TotalAmount = cartItems.Sum(c => {
+                        var price = c.VariantId.HasValue && c.Variant != null ? c.Variant.Price : (c.Product?.Price ?? 0m);
+                        return price * c.Quantity;
+                    })
+                };
 
-            await _orderItemRepo.SaveChangesAsync();
-            return order;
+                await _orderRepo.AddAsync(order);
+                await _orderRepo.SaveChangesAsync();
+
+                foreach (var item in cartItems)
+                {
+                    decimal unitPrice = item.VariantId.HasValue && item.Variant != null ? item.Variant.Price : (item.Product?.Price ?? 0m);
+
+                    await _orderItemRepo.AddAsync(new OrderItem
+                    {
+                        OrderId = order.OrderId,
+                        ProductId = item.ProductId,
+                        VariantId = item.VariantId,
+                        Quantity = item.Quantity,
+                        UnitPrice = Math.Round(unitPrice, 2)
+                    });
+
+                    // Trừ tồn kho (Inventory ưu tiên, sau đó variant/product)
+                    var inventory = await _context.Inventory.FirstOrDefaultAsync(i => i.ProductId == item.ProductId);
+                    if (inventory != null)
+                    {
+                        if (inventory.StockQuantity < item.Quantity)
+                            throw new InvalidOperationException($"Sản phẩm không đủ tồn kho (còn {inventory.StockQuantity}).");
+                        inventory.StockQuantity -= item.Quantity;
+                        inventory.LastUpdated = DateTime.Now;
+                    }
+
+                    if (item.VariantId.HasValue)
+                    {
+                        var variant = await _context.ProductVariants.FindAsync(item.VariantId.Value);
+                        if (variant != null)
+                        {
+                            if (variant.StockQuantity < item.Quantity)
+                                throw new InvalidOperationException($"Biến thể không đủ tồn kho (còn {variant.StockQuantity}).");
+                            variant.StockQuantity -= item.Quantity;
+                        }
+                    }
+
+                    var product = await _context.Products.FindAsync(item.ProductId);
+                    if (product != null && product.StockQuantity >= item.Quantity)
+                    {
+                        product.StockQuantity -= item.Quantity;
+                    }
+
+                    _context.ReceiptShipments.Add(new ReceiptShipment
+                    {
+                        ProductId = item.ProductId,
+                        MovementType = "Shipment",
+                        Quantity = item.Quantity,
+                        MovementDate = DateTime.Now,
+                        RelatedOrderId = order.OrderId
+                    });
+                }
+
+                await _orderItemRepo.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return order;
+            }
+            catch
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
+            });
         }
 
         public Task<IEnumerable<Order>> GetOrderHistory(int accountId)

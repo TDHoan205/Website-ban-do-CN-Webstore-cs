@@ -23,6 +23,10 @@
     var qrApiUrl = $"https://img.vietqr.io/image/{qrBankBin}-{qrAccountNo}-compact2.png?amount={qrAmount}&addInfo={Uri.EscapeDataString(transferCode)}&accountName={Uri.EscapeDataString(paymentInfo.AccountName)}";
 }
 
+<form id="checkoutAntiForgeryForm" style="display:none;">
+    @Html.AntiForgeryToken()
+</form>
+
 <!-- Page Header -->
 <div class="checkout-header">
     <div class="container">
@@ -943,7 +947,10 @@
 
         fetch('@Url.Action("PlaceOrder", "Shop")', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                'RequestVerificationToken': document.querySelector('#checkoutAntiForgeryForm input[name="__RequestVerificationToken"]').value
+            },
             body: JSON.stringify(orderData)
         })
         .then(function (res) {
@@ -1065,7 +1072,10 @@
         if (orderId > 0) {
             fetch('@Url.Action("ConfirmPayment", "Shop")', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'RequestVerificationToken': document.querySelector('#checkoutAntiForgeryForm input[name="__RequestVerificationToken"]').value
+                },
                 body: 'orderId=' + orderId
             })
             .then(function (r) { return r.json(); })
@@ -1138,7 +1148,10 @@
 
         fetch('@Url.Action("ConfirmPayment", "Shop")', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'RequestVerificationToken': document.querySelector('#checkoutAntiForgeryForm input[name="__RequestVerificationToken"]').value
+            },
             body: 'orderId=' + orderId
         })
         .then(function (r) { return r.json(); })

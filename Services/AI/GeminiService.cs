@@ -34,7 +34,7 @@ namespace Webstore.Services.AI
 
         public GeminiService(IConfiguration configuration, ILogger<GeminiService> logger)
         {
-            _apiKey = configuration["Gemini:ApiKey"] ?? throw new ArgumentNullException("Gemini:ApiKey is missing");
+            _apiKey = configuration["Gemini:ApiKey"] ?? string.Empty;
             _chatModel = configuration["Gemini:ChatModel"] ?? "gemini-1.5-flash";
             _embeddingModel = configuration["Gemini:EmbeddingModel"] ?? "text-embedding-004";
             _logger = logger;
@@ -184,6 +184,11 @@ namespace Webstore.Services.AI
         /// </summary>
         public async Task<float[]> GetEmbeddingAsync(string text)
         {
+            if (string.IsNullOrWhiteSpace(_apiKey))
+            {
+                _logger.LogWarning("Gemini API key chưa được cấu hình - trả về vector rỗng cho embedding.");
+                return new float[EmbeddingVectorSize];
+            }
             try
             {
                 var requestBody = new GeminiEmbeddingRequest

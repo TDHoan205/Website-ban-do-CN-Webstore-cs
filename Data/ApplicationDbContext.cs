@@ -71,11 +71,13 @@ namespace Webstore.Data
 
             modelBuilder.Entity<Cart>()
                 .HasIndex(c => c.AccountId)
-                .IsUnique();
+                .IsUnique()
+                .HasFilter("[account_id] IS NOT NULL");
 
             modelBuilder.Entity<Cart>()
                 .HasIndex(c => c.SessionId)
-                .IsUnique();
+                .IsUnique()
+                .HasFilter("[session_id] IS NOT NULL");
 
             modelBuilder.Entity<CartItem>()
                 .HasIndex(ci => new { ci.CartId, ci.ProductId, ci.VariantId })

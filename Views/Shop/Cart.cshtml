@@ -628,7 +628,7 @@
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/x-www-form-urlencoded',
-                        'X-CSRF-TOKEN': token
+                        'RequestVerificationToken': token
                     },
                     body: body
                 }).then(function (res) { return res.json(); })
@@ -668,7 +668,7 @@
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/x-www-form-urlencoded',
-                        'X-CSRF-TOKEN': token
+                        'RequestVerificationToken': token
                     },
                     body: body
                 }).then(function (res) { return res.json(); })
@@ -719,7 +719,7 @@
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/x-www-form-urlencoded',
-                            'X-CSRF-TOKEN': token
+                            'RequestVerificationToken': token
                         },
                         body: body
                     }));

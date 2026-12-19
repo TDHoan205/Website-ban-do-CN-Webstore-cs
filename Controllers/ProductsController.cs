@@ -434,7 +434,6 @@ namespace Webstore.Controllers
 
         // POST: /Products/DeleteProductImage/{imageId} — Xóa 1 ảnh (gọi từ JS trong admin)
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> DeleteProductImage(int imageId)
         {
             var img = await _context.ProductImages.FindAsync(imageId);

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Webstore.Data;
@@ -10,12 +11,14 @@ namespace Webstore.Services
     {
         private readonly IHttpContextAccessor _httpContextAccessor;
         private readonly ApplicationDbContext _context;
+        private readonly IDataProtector _cartCookieProtector;
         private const string GuestCartCookie = "guest_cart_id";
 
-        public CartService(IHttpContextAccessor httpContextAccessor, ApplicationDbContext context)
+        public CartService(IHttpContextAccessor httpContextAccessor, ApplicationDbContext context, IDataProtectionProvider dataProtectionProvider)
         {
             _httpContextAccessor = httpContextAccessor;
             _context = context;
+            _cartCookieProtector = dataProtectionProvider.CreateProtector("Webstore.GuestCartId.v1");
         }
 
         private HttpContext? HttpContext => _httpContextAccessor.HttpContext;
@@ -63,18 +66,28 @@ namespace Webstore.Services
         {
             if (HttpContext == null) return null;
 
-            if (HttpContext.Request.Cookies.TryGetValue(GuestCartCookie, out var existing) && !string.IsNullOrWhiteSpace(existing))
+            if (HttpContext.Request.Cookies.TryGetValue(GuestCartCookie, out var protectedValue) && !string.IsNullOrWhiteSpace(protectedValue))
             {
-                return existing;
+                try
+                {
+                    // Cookie được Data Protection ký/mã hoá - client không thể tự đặt cart id khác
+                    return _cartCookieProtector.Unprotect(protectedValue);
+                }
+                catch (System.Security.Cryptography.CryptographicException)
+                {
+                    // Cookie bị sửa/không hợp lệ - bỏ qua và tạo mới nếu cần
+                }
             }
 
             if (!createIfMissing) return null;
 
             var newId = Guid.NewGuid().ToString("N");
-            HttpContext.Response.Cookies.Append(GuestCartCookie, newId, new CookieOptions
+            HttpContext.Response.Cookies.Append(GuestCartCookie, _cartCookieProtector.Protect(newId), new CookieOptions
             {
                 HttpOnly = true,
                 IsEssential = true,
+                Secure = HttpContext.Request.IsHttps,
+                SameSite = SameSiteMode.Lax,
                 Expires = DateTimeOffset.UtcNow.AddDays(30)
             });
             return newId;
@@ -184,6 +197,13 @@ namespace Webstore.Services
             var accountId = GetAccountId();
             var sessionId = accountId.HasValue ? null : GetGuestSessionId(true);
 
+            // Validate product và tồn kho
+            var product = await _context.Products.FirstOrDefaultAsync(p => p.ProductId == productId);
+            if (product == null)
+                throw new InvalidOperationException("Sản phẩm không tồn tại.");
+            if (!product.IsAvailable)
+                throw new InvalidOperationException("Sản phẩm hiện đã ngừng bán.");
+
             // Validate variant exists if provided
             if (variantId.HasValue)
             {
@@ -192,6 +212,16 @@ namespace Webstore.Services
                 if (!variantOk)
                     throw new InvalidOperationException("Biến thể không hợp lệ hoặc không thuộc sản phẩm này.");
             }
+
+            // Tồn kho khả dụng: ưu tiên Inventory, fallback về Product / Variant
+            var inventoryQty = await _context.Inventory
+                .Where(i => i.ProductId == productId)
+                .Select(i => (int?)i.StockQuantity)
+                .FirstOrDefaultAsync();
+            var variantStock = variantId.HasValue
+                ? await _context.ProductVariants.Where(v => v.VariantId == variantId).Select(v => (int?)v.StockQuantity).FirstOrDefaultAsync()
+                : null;
+            var available = inventoryQty ?? variantStock ?? product.StockQuantity;
 
             var cart = await GetOrCreateCartAsync(accountId, sessionId);
 
@@ -210,10 +240,16 @@ namespace Webstore.Services
 
             if (item != null)
             {
-                item.Quantity += quantity;
+                var newQty = item.Quantity + quantity;
+                if (newQty > available)
+                    throw new InvalidOperationException($"Chỉ còn {available} sản phẩm trong kho.");
+                item.Quantity = newQty;
             }
             else
             {
+                if (quantity > available)
+                    throw new InvalidOperationException($"Chỉ còn {available} sản phẩm trong kho.");
+
                 _context.CartItems.Add(new CartItem
                 {
                     CartId = cart.CartId,
@@ -265,7 +301,7 @@ namespace Webstore.Services
 
                 // Generic: re-throw with context but don't expose internals to client
                 throw new InvalidOperationException(
-                    "Không thể thêm vào giỏ hàng. Lỗi: " + innerMsg, ex);
+                    "Không thể thêm vào giỏ hàng. Vui lòng thử lại.", ex);
             }
         }
 
@@ -293,6 +329,19 @@ namespace Webstore.Services
 
             if (quantity > 0)
             {
+                // Không vượt quá tồn kho khả dụng
+                var inventoryQty = await _context.Inventory
+                    .Where(i => i.ProductId == productId)
+                    .Select(i => (int?)i.StockQuantity)
+                    .FirstOrDefaultAsync();
+                var variantStock = variantId.HasValue
+                    ? await _context.ProductVariants.Where(v => v.VariantId == variantId).Select(v => (int?)v.StockQuantity).FirstOrDefaultAsync()
+                    : null;
+                var productStock = await _context.Products.Where(p => p.ProductId == productId).Select(p => (int?)p.StockQuantity).FirstOrDefaultAsync();
+                var available = inventoryQty ?? variantStock ?? productStock ?? quantity;
+                if (quantity > available)
+                    throw new InvalidOperationException($"Chỉ còn {available} sản phẩm trong kho.");
+
                 item.Quantity = quantity;
             }
             else

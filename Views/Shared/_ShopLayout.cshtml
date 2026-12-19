@@ -1035,6 +1035,7 @@
 </head>
 
 <body>
+    @Html.AntiForgeryToken()
     <!-- Top Bar -->
     <div class="top-bar">
         <div class="container">
@@ -1301,7 +1302,7 @@
                                 updateCartCount();
                                 showToast('success', response.message || 'Đã thêm vào giỏ hàng!');
                                 animateCartIcon();
-                                } else if (response.requiresLogin) {
+                                } else if (response.requireLogin) {
                                 showLoginRequiredModal();
                                 } else {
                                 showToast('error', response.message || 'Không thể thêm sản phẩm vào giỏ hàng.');

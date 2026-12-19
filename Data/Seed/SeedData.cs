@@ -19,6 +19,8 @@ namespace Webstore.Data
             await context.Database.ExecuteSqlRawAsync("DELETE FROM ProductVariants");
             await context.Database.ExecuteSqlRawAsync("DELETE FROM ProductImages");
             await context.Database.ExecuteSqlRawAsync("DELETE FROM Inventory");
+            // Receipts_Shipments tham chiếu Products/Orders -> phải xoá trước
+            await context.Database.ExecuteSqlRawAsync("IF OBJECT_ID('Receipts_Shipments', 'U') IS NOT NULL DELETE FROM Receipts_Shipments");
             await context.Database.ExecuteSqlRawAsync("DELETE FROM Products");
             await context.Database.ExecuteSqlRawAsync("DELETE FROM FAQs");
             await context.Database.ExecuteSqlRawAsync("DELETE FROM Suppliers");
@@ -33,11 +35,10 @@ namespace Webstore.Data
             await context.Database.ExecuteSqlRawAsync("DELETE FROM Accounts");
             await context.Database.ExecuteSqlRawAsync("DELETE FROM Roles");
 
-            // Hash passwords properly: salt:hash format
+            // Hash passwords properly (PBKDF2-SHA256)
             string HashPass(string p)
             {
-                var salt = PasswordHasher.GenerateSalt();
-                return salt + ":" + PasswordHasher.HashPassword(p, salt);
+                return PasswordHasher.HashPassword(p);
             }
 
             // ========== ROLE ==========

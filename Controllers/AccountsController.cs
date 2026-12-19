@@ -62,11 +62,17 @@ namespace Webstore.Controllers
         // POST: /Accounts/Create
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> Create([Bind("Username,PasswordHash,Email,FullName,Phone,Address,RoleId")] Account account)
+        public async Task<IActionResult> Create([Bind("Username,Email,FullName,Phone,Address,RoleId")] Account account, string password, bool isActive = true)
         {
             ViewBag.Roles = await _context.Roles.OrderBy(r => r.RoleName).ToListAsync();
             if (!ModelState.IsValid)
             {
+                return View(account);
+            }
+
+            if (string.IsNullOrWhiteSpace(password) || password.Length < 6)
+            {
+                ModelState.AddModelError("password", "Mật khẩu phải có ít nhất 6 ký tự");
                 return View(account);
             }
 
@@ -84,6 +90,8 @@ namespace Webstore.Controllers
                 return View(account);
             }
 
+            account.PasswordHash = Webstore.Models.Security.PasswordHasher.HashPassword(password);
+            if (account.IsActive == null) account.IsActive = isActive;
             _context.Add(account);
             await _context.SaveChangesAsync();
             TempData["Success"] = "Tạo tài khoản thành công";
@@ -105,7 +113,7 @@ namespace Webstore.Controllers
         // POST: /Accounts/Edit/5
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> Edit(int id, [Bind("AccountId,Username,PasswordHash,Email,FullName,Phone,Address,RoleId")] Account account)
+        public async Task<IActionResult> Edit(int id, [Bind("AccountId,Username,Email,FullName,Phone,Address,RoleId,IsActive")] Account account, string? newPassword)
         {
             if (id != account.AccountId) return NotFound();
 
@@ -130,9 +138,30 @@ namespace Webstore.Controllers
                 return View(account);
             }
 
+            if (!string.IsNullOrWhiteSpace(newPassword) && newPassword.Length < 6)
+            {
+                ModelState.AddModelError("newPassword", "Mật khẩu mới phải có ít nhất 6 ký tự");
+                return View(account);
+            }
+
             try
             {
-                _context.Update(account);
+                var existing = await _context.Accounts.FindAsync(id);
+                if (existing == null) return NotFound();
+
+                existing.Username = account.Username;
+                existing.Email = account.Email;
+                existing.FullName = account.FullName;
+                existing.Phone = account.Phone;
+                existing.Address = account.Address;
+                existing.RoleId = account.RoleId;
+                existing.IsActive = account.IsActive;
+
+                if (!string.IsNullOrWhiteSpace(newPassword))
+                {
+                    existing.PasswordHash = Webstore.Models.Security.PasswordHasher.HashPassword(newPassword);
+                }
+
                 await _context.SaveChangesAsync();
                 TempData["Success"] = "Cập nhật tài khoản thành công";
             }

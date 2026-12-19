@@ -119,10 +119,21 @@ namespace Webstore.Controllers
 
         // POST: /Shop/AddToCart - Thêm vào giỏ hàng
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> AddToCart(int productId, int quantity = 1, int? variantId = null)
         {
             if (variantId == 0) variantId = null;
+
+            // Bắt buộc đăng nhập mới được thêm vào giỏ hàng
+            if (User.Identity?.IsAuthenticated != true)
+            {
+                return Json(new
+                {
+                    success = false,
+                    requireLogin = true,
+                    message = "Vui lòng đăng nhập để thêm sản phẩm vào giỏ hàng.",
+                    loginUrl = Url.Action("Login", "Auth", new { returnUrl = Request.Path + Request.QueryString })
+                });
+            }
 
             try
             {
@@ -164,7 +175,6 @@ namespace Webstore.Controllers
         }
 
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> UpdateCart(int productId, int? variantId, int quantity)
         {
             try
@@ -181,7 +191,6 @@ namespace Webstore.Controllers
         }
 
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> RemoveFromCart(int productId, int? variantId)
         {
             if (variantId == 0) variantId = null;
@@ -235,12 +244,23 @@ namespace Webstore.Controllers
 
         // POST: /Shop/PlaceOrder - Đặt hàng (hỗ trợ cả guest và member)
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> PlaceOrder([FromBody] PlaceOrderRequest req)
         {
+            if (User.Identity?.IsAuthenticated != true)
+            {
+                return Json(new { success = false, requireLogin = true, message = "Vui lòng đăng nhập để đặt hàng.", loginUrl = Url.Action("Login", "Auth") });
+            }
+
             if (req == null || string.IsNullOrWhiteSpace(req.CustomerName) || string.IsNullOrWhiteSpace(req.CustomerPhone) || string.IsNullOrWhiteSpace(req.CustomerAddress))
             {
                 return Json(new { success = false, message = "Vui lòng nhập đầy đủ thông tin bắt buộc." });
+            }
+
+            // Áp dụng các DataAnnotation trên PlaceOrderRequest (SĐT 10 số, độ dài địa chỉ...)
+            if (!ModelState.IsValid)
+            {
+                var firstError = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).FirstOrDefault() ?? "Dữ liệu không hợp lệ.";
+                return Json(new { success = false, message = firstError });
             }
 
             try
@@ -445,7 +465,6 @@ namespace Webstore.Controllers
 
         // POST: /Shop/ConfirmPayment - Xác nhận thanh toán (guest & member)
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> ConfirmPayment(int orderId)
         {
             if (orderId <= 0)

@@ -65,20 +65,15 @@ namespace Webstore.Services
 
             if (account == null) return false;
 
-            if (!string.IsNullOrEmpty(account.PasswordHash) && account.PasswordHash.Contains(':'))
+            var isValid = Webstore.Models.Security.PasswordHasher.Verify(password, account.PasswordHash, out var needsRehash);
+            if (isValid && needsRehash)
             {
-                var parts = account.PasswordHash.Split(':');
-                if (parts.Length == 2)
-                {
-                    var salt = parts[0];
-                    var storedHash = parts[1];
-                    var inputHash = Webstore.Models.Security.PasswordHasher.HashPassword(password, salt);
-                    return CryptographicOperations.FixedTimeEquals(Convert.FromHexString(inputHash), Convert.FromHexString(storedHash));
-                }
+                // Nâng cấp hash cũ (SHA256 hoặc số vòng lặp thấp) lên PBKDF2 hiện tại
+                account.PasswordHash = Webstore.Models.Security.PasswordHasher.HashPassword(password);
+                _accountRepository.Update(account);
+                await _accountRepository.SaveChangesAsync();
             }
-
-            // Fallback for plain text (should not happen in production)
-            return account.PasswordHash == password;
+            return isValid;
         }
 
         public async Task RegisterAsync(Account account, string password)
@@ -89,8 +84,7 @@ namespace Webstore.Services
                 account.Email = account.Email.Trim().ToLowerInvariant();
             }
             
-            var salt = Webstore.Models.Security.PasswordHasher.GenerateSalt();
-            account.PasswordHash = salt + ":" + Webstore.Models.Security.PasswordHasher.HashPassword(password, salt);
+            account.PasswordHash = Webstore.Models.Security.PasswordHasher.HashPassword(password);
 
             if (account.RoleId == 0)
             {
@@ -143,8 +137,7 @@ namespace Webstore.Services
             if (account.ResetTokenExpiry < DateTime.UtcNow) return false;
 
             // Hash new password
-            var salt = Webstore.Models.Security.PasswordHasher.GenerateSalt();
-            account.PasswordHash = salt + ":" + Webstore.Models.Security.PasswordHasher.HashPassword(newPassword, salt);
+            account.PasswordHash = Webstore.Models.Security.PasswordHasher.HashPassword(newPassword);
 
             // Clear reset token
             account.ResetToken = null;
