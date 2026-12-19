@@ -1,8 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using System.Security.Claims;
 using Webstore.Data;
+using Webstore.Infrastructure;
 using Webstore.Models.AI;
 using Webstore.Services.AI;
 
@@ -53,11 +55,18 @@ namespace Webstore.Controllers
         /// API: Gửi tin nhắn chat
         /// </summary>
         [HttpPost]
+        [EnableRateLimiting(RateLimitingSetup.ChatPolicy)]
         public async Task<IActionResult> SendMessage([FromBody] ChatMessageRequest request)
         {
             if (string.IsNullOrWhiteSpace(request?.Message))
             {
                 return Json(new { success = false, error = "Tin nhắn không được để trống" });
+            }
+
+            if (!ModelState.IsValid)
+            {
+                var firstError = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).FirstOrDefault();
+                return Json(new { success = false, error = firstError ?? "Tin nhắn không hợp lệ" });
             }
 
             try
@@ -179,6 +188,7 @@ namespace Webstore.Controllers
         /// API: Yêu cầu gặp Admin
         /// </summary>
         [HttpPost]
+        [EnableRateLimiting(RateLimitingSetup.ChatPolicy)]
         public async Task<IActionResult> Escalate([FromBody] EscalateRequest request)
         {
             if (request.SessionId == Guid.Empty)

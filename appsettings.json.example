@@ -6,6 +6,9 @@
         }
     },
     "AllowedHosts": "*",
+    "Cors": {
+        "AllowedOrigins": []
+    },
     "ConnectionStrings": {
         "DefaultConnection": "Server=YOUR_SERVER_NAME;Database=TechShopWebsite2;Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True"
     },

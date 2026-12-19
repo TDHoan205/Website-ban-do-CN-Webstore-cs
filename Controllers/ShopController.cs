@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using System.IO;
@@ -10,6 +11,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Webstore.Data;
+using Webstore.Infrastructure;
 using Webstore.Models;
 using Webstore.Services;
 
@@ -244,6 +246,7 @@ namespace Webstore.Controllers
 
         // POST: /Shop/PlaceOrder - Đặt hàng (hỗ trợ cả guest và member)
         [HttpPost]
+        [EnableRateLimiting(RateLimitingSetup.ApiPolicy)]
         public async Task<IActionResult> PlaceOrder([FromBody] PlaceOrderRequest req)
         {
             if (User.Identity?.IsAuthenticated != true)
@@ -513,6 +516,7 @@ namespace Webstore.Controllers
 
         // GET: /Shop/CheckPaymentStatus - Kiểm tra trạng thái thanh toán qua Sepay API
         [HttpGet]
+        [EnableRateLimiting(RateLimitingSetup.ApiPolicy)]
         public async Task<IActionResult> CheckPaymentStatus(string transferCode, decimal amount)
         {
             if (string.IsNullOrWhiteSpace(transferCode) || amount <= 0)
