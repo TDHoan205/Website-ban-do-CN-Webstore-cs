@@ -24,12 +24,12 @@
                     <div class="profile-info">
                         <h4>@(string.IsNullOrEmpty(Model.FullName) ? Model.Username : Model.FullName)</h4>
                         <span class="profile-role">
-                            <i class="fas @(Model.Role switch {
+                            <i class="fas @(Model.RoleName switch {
                                 "Admin" => "fa-crown text-warning",
                                 "Employee" => "fa-user-tie text-info",
                                 _ => "fa-user text-secondary"
                             }) me-1"></i>
-                            @(Model.Role switch {
+                            @(Model.RoleName switch {
                                 "Admin" => "Quản trị viên",
                                 "Employee" => "Nhân viên",
                                 _ => "Khách hàng"
@@ -255,17 +255,17 @@
         btn.disabled = true;
         btn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Đang lưu...';
 
-        var data = {
-            fullName: document.getElementById('fullName').value.trim(),
-            email: document.getElementById('email').value.trim(),
-            phone: document.getElementById('phone').value.trim(),
-            address: document.getElementById('address').value.trim()
-        };
+        var data = new URLSearchParams();
+        data.append('fullName', document.getElementById('fullName').value.trim());
+        data.append('email', document.getElementById('email').value.trim());
+        data.append('phone', document.getElementById('phone').value.trim());
+        data.append('address', document.getElementById('address').value.trim());
+        data.append('__RequestVerificationToken', '@Html.AntiForgeryToken()'.match(/value="([^"]+)"/)[1]);
 
         fetch('@Url.Action("UpdateProfile", "Shop")', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(data)
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: data.toString()
         })
         .then(function(res) { return res.json(); })
         .then(function(data) {

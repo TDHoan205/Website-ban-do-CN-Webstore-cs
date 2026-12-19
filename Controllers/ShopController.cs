@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -96,90 +97,17 @@ namespace Webstore.Controllers
         // GET: /Shop/Product/{id} - Chi tiết sản phẩm
         public async Task<IActionResult> Product(int id)
         {
-            var product = await _productService.GetProductByIdAsync(id);
+            var detail = await _productService.GetProductDetailAsync(id);
 
-            if (product == null)
+            if (detail == null)
             {
                 return NotFound();
             }
 
-            ViewBag.RelatedProducts = await _productService.GetRelatedProductsAsync(id, product.CategoryId ?? 0, 4);
-            ViewBag.ProductImages = GetProductImageUrls(product);
+            ViewBag.RelatedProducts = await _productService.GetRelatedProductsAsync(id, detail.Product.CategoryId ?? 0, 4);
+            ViewBag.ProductDetail = detail;
 
-            return View(product);
-        }
-
-        private List<string> GetProductImageUrls(Product product)
-        {
-            var results = new List<string>();
-
-            if (!string.IsNullOrWhiteSpace(product.ImageUrl))
-            {
-                results.Add(NormalizeUrl(product.ImageUrl));
-            }
-
-            // Try to auto-discover additional images in the same folder with the same base name.
-            // Example: /images/products/iPhone_15.png -> also match iPhone_15_1.png, iPhone_15-side.webp, ...
-            if (!string.IsNullOrWhiteSpace(product.ImageUrl))
-            {
-                try
-                {
-                    var webRoot = _env.WebRootPath ?? string.Empty;
-                    if (!string.IsNullOrWhiteSpace(webRoot))
-                    {
-                        var normalized = NormalizeUrl(product.ImageUrl);
-                        var relativePath = normalized.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
-                        var physicalPath = Path.Combine(webRoot, relativePath);
-                        var directory = Path.GetDirectoryName(physicalPath);
-
-                        if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory))
-                        {
-                            var baseName = Path.GetFileNameWithoutExtension(physicalPath);
-
-                            var discovered = Directory.EnumerateFiles(directory)
-                                .Where(f => Path.GetFileNameWithoutExtension(f)
-                                    .StartsWith(baseName, StringComparison.OrdinalIgnoreCase))
-                                .OrderBy(f => f)
-                                .Select(f => "/" + Path.GetRelativePath(webRoot, f).Replace('\\', '/'))
-                                .ToList();
-
-                            foreach (var url in discovered)
-                            {
-                                var u = NormalizeUrl(url);
-                                if (!results.Any(r => string.Equals(r, u, StringComparison.OrdinalIgnoreCase)))
-                                {
-                                    results.Add(u);
-                                }
-                            }
-                        }
-                    }
-                }
-                catch
-                {
-                    // Non-blocking: fall back to ImageUrl only
-                }
-            }
-
-            if (results.Count == 0)
-            {
-                results.Add("/images/products/placeholder.svg");
-            }
-
-            // Ensure at least 5 thumbnails as requested.
-            while (results.Count < 5)
-            {
-                results.Add(results[0]);
-            }
-
-            return results;
-        }
-
-        private static string NormalizeUrl(string url)
-        {
-            var u = url.Trim();
-            if (u.StartsWith("~")) u = u.TrimStart('~');
-            if (!u.StartsWith('/')) u = "/" + u;
-            return u;
+            return View(detail.Product);
         }
 
         // GET: /Shop/Cart - Giỏ hàng
@@ -191,23 +119,50 @@ namespace Webstore.Controllers
 
         // POST: /Shop/AddToCart - Thêm vào giỏ hàng
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> AddToCart(int productId, int quantity = 1, int? variantId = null)
         {
+            if (variantId == 0) variantId = null;
+
+            // Bắt buộc đăng nhập mới được thêm vào giỏ hàng
             if (User.Identity?.IsAuthenticated != true)
             {
-                return Json(new { success = false, requiresLogin = true, message = "Vui lòng đăng nhập để mua hàng." });
+                return Json(new
+                {
+                    success = false,
+                    requireLogin = true,
+                    message = "Vui lòng đăng nhập để thêm sản phẩm vào giỏ hàng.",
+                    loginUrl = Url.Action("Login", "Auth", new { returnUrl = Request.Path + Request.QueryString })
+                });
             }
 
             try
             {
+                // Validate inputs
+                if (productId <= 0)
+                    return Json(new { success = false, message = "Sản phẩm không hợp lệ." });
+                if (quantity <= 0)
+                    return Json(new { success = false, message = "Số lượng không hợp lệ." });
+
+                // Log the request for debugging
+                var userId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "(anonymous)";
+                var logMsg = $"[AddToCart] user={userId}, productId={productId}, variantId={variantId ?? 0}, qty={quantity}";
+                Console.WriteLine(logMsg);
+
                 await _cartService.AddToCartAsync(productId, variantId, quantity);
                 var count = await _cartService.GetCartCount();
                 return Json(new { success = true, message = "Đã thêm vào giỏ hàng!", cartCount = count });
             }
+            catch (InvalidOperationException ex)
+            {
+                // Business logic errors - safe to return to client
+                Console.WriteLine($"[AddToCart] Business error: {ex.Message}");
+                return Json(new { success = false, message = ex.Message });
+            }
             catch (Exception ex)
             {
-                return Json(new { success = false, message = "Lỗi: " + ex.Message });
+                // Unexpected errors - log full details, return generic message
+                Console.WriteLine($"[AddToCart] UNEXPECTED ERROR: {ex}");
+                return Json(new { success = false, message = "Đã xảy ra lỗi không mong muốn. Vui lòng thử lại." });
             }
         }
 
@@ -220,11 +175,11 @@ namespace Webstore.Controllers
         }
 
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> UpdateCart(int productId, int? variantId, int quantity)
         {
             try
             {
+                if (variantId == 0) variantId = null;
                 await _cartService.UpdateQuantityAsync(productId, variantId, quantity);
                 var count = await _cartService.GetCartCount();
                 return Json(new { success = true, newQuantity = quantity, cartCount = count });
@@ -236,9 +191,9 @@ namespace Webstore.Controllers
         }
 
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> RemoveFromCart(int productId, int? variantId)
         {
+            if (variantId == 0) variantId = null;
             await _cartService.RemoveFromCartAsync(productId, variantId);
             var count = await _cartService.GetCartCount();
             return Json(new { success = true, cartCount = count });
@@ -287,14 +242,13 @@ namespace Webstore.Controllers
             return View(cartItems);
         }
 
-        // POST: /Shop/PlaceOrder - Đặt hàng
+        // POST: /Shop/PlaceOrder - Đặt hàng (hỗ trợ cả guest và member)
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> PlaceOrder([FromBody] PlaceOrderRequest req)
         {
             if (User.Identity?.IsAuthenticated != true)
             {
-                return Json(new { success = false, message = "Vui lòng đăng nhập để đặt hàng." });
+                return Json(new { success = false, requireLogin = true, message = "Vui lòng đăng nhập để đặt hàng.", loginUrl = Url.Action("Login", "Auth") });
             }
 
             if (req == null || string.IsNullOrWhiteSpace(req.CustomerName) || string.IsNullOrWhiteSpace(req.CustomerPhone) || string.IsNullOrWhiteSpace(req.CustomerAddress))
@@ -302,10 +256,36 @@ namespace Webstore.Controllers
                 return Json(new { success = false, message = "Vui lòng nhập đầy đủ thông tin bắt buộc." });
             }
 
+            // Áp dụng các DataAnnotation trên PlaceOrderRequest (SĐT 10 số, độ dài địa chỉ...)
+            if (!ModelState.IsValid)
+            {
+                var firstError = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).FirstOrDefault() ?? "Dữ liệu không hợp lệ.";
+                return Json(new { success = false, message = firstError });
+            }
+
             try
             {
-                var accountId = GetCurrentAccountId();
-                var order = await _orderService.CreateOrderAsync(req, accountId);
+                var accountId = GetCurrentAccountIdOrNull();
+
+                // Nếu có accountId nhưng tài khoản không tồn tại (phiên đăng nhập cũ), bắt buộc đăng xuất
+                if (accountId.HasValue)
+                {
+                    var accountExists = await _accountService.GetAccountByIdAsync(accountId.Value);
+                    if (accountExists == null)
+                    {
+                        // Phiên cũ - tự động đăng xuất
+                        await HttpContext.SignOutAsync(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+                        return Json(new { success = false, message = "Phiên đăng nhập đã hết hạn. Đang chuyển hướng đăng nhập lại...", requireLogin = true, loginUrl = Url.Action("Login", "Auth") });
+                    }
+                }
+
+                var cartItems = await _cartService.GetCartItemsAsync();
+                var order = await _orderService.CreateOrderAsync(req, accountId, cartItems);
+
+                if (!string.Equals(req.PaymentMethod, "vnpay", StringComparison.OrdinalIgnoreCase))
+                {
+                    await _cartService.ClearCart();
+                }
 
                 if (string.Equals(req.PaymentMethod, "vnpay", StringComparison.OrdinalIgnoreCase))
                 {
@@ -367,9 +347,13 @@ namespace Webstore.Controllers
 
                 await _orderService.UpdateOrderStatusAsync(orderId, "Confirmed");
 
-            if (isSuccess && User.Identity?.IsAuthenticated == true && GetCurrentAccountId() == order.AccountId)
+            if (isSuccess)
             {
-                await _cartService.ClearCart();
+                var accId = GetCurrentAccountIdOrNull();
+                if (accId == null || order.AccountId == null || accId == order.AccountId)
+                {
+                    await _cartService.ClearCart();
+                }
             }
 
             if (User.Identity?.IsAuthenticated != true)
@@ -378,7 +362,8 @@ namespace Webstore.Controllers
                 return RedirectToAction("Login", "Auth", new { returnUrl });
             }
 
-            if (GetCurrentAccountId() != order.AccountId)
+            var currentAccountId = GetCurrentAccountIdOrNull();
+            if (currentAccountId != null && order.AccountId != null && currentAccountId != order.AccountId)
             {
                 return RedirectToAction("OrderHistory");
             }
@@ -478,9 +463,8 @@ namespace Webstore.Controllers
             return RedirectToAction("OrderDetail", new { id = orderId, payment = "success" });
         }
 
-        // POST: /Shop/ConfirmPayment - Xác nhận thanh toán thực sự (clear cart sau khi user xác nhận đã chuyển khoản)
+        // POST: /Shop/ConfirmPayment - Xác nhận thanh toán (guest & member)
         [HttpPost]
-        [IgnoreAntiforgeryToken]
         public async Task<IActionResult> ConfirmPayment(int orderId)
         {
             if (orderId <= 0)
@@ -488,23 +472,38 @@ namespace Webstore.Controllers
                 return Json(new { success = false, message = "Mã đơn hàng không hợp lệ." });
             }
 
-            var accountId = GetCurrentAccountId();
-            var order = await _orderService.GetOrderDetailsAsync(orderId, accountId);
+            var accountId = GetCurrentAccountIdOrNull();
+            var order = await _orderService.GetOrderByIdAsync(orderId);
             if (order == null)
             {
-                return Json(new { success = false, message = "Không tìm thấy đơn hàng hoặc đơn hàng không thuộc về bạn." });
+                return Json(new { success = false, message = "Không tìm thấy đơn hàng." });
             }
 
-            // Prevent double confirmation
+            if (accountId != null && order.AccountId != null && accountId != order.AccountId)
+            {
+                return Json(new { success = false, message = "Đơn hàng không thuộc về bạn." });
+            }
+
             if (order.Status == "Confirmed" || order.Status == "Paid")
             {
-                return Json(new { success = false, message = "Đơn hàng đã được xác nhận thanh toán trước đó." });
+                return Json(new { success = true, message = "Đơn hàng đã được xác nhận thanh toán trước đó." });
+            }
+
+            if (order.Status == "AwaitingConfirmation")
+            {
+                return Json(new { success = true, message = "Đơn hàng đang chờ admin xác nhận. Vui lòng đợi!" });
+            }
+
+            if (order.Status != "Pending")
+            {
+                return Json(new { success = false, message = $"Đơn hàng đang ở trạng thái: {Webstore.Models.OrderStatus.GetDisplayName(order.Status)}" });
             }
 
             try
             {
-                await _orderService.ConfirmPaymentAsync(orderId);
-                return Json(new { success = true, message = "Xác nhận thanh toán thành công!" });
+                // Chuyển sang "Chờ xác nhận thanh toán" - admin sẽ xác nhận hoặc từ chối
+                await _orderService.UpdateOrderStatusAsync(orderId, "AwaitingConfirmation");
+                return Json(new { success = true, message = "Đã gửi yêu cầu xác nhận thanh toán. Vui lòng chờ admin xử lý!" });
             }
             catch (Exception ex)
             {
@@ -601,15 +600,35 @@ namespace Webstore.Controllers
             return Json(count);
         }
 
-        private int GetCurrentAccountId()
+        // GET: /Shop/CheckOrderPaymentStatus - Kiểm tra trạng thái thanh toán của đơn hàng
+        [HttpGet]
+        public async Task<IActionResult> CheckOrderPaymentStatus(int orderId)
+        {
+            if (orderId <= 0)
+            {
+                return Json(new { status = "" });
+            }
+
+            var order = await _orderService.GetOrderByIdAsync(orderId);
+            if (order == null)
+            {
+                return Json(new { status = "" });
+            }
+
+            return Json(new { status = order.Status });
+        }
+
+        private int? GetCurrentAccountIdOrNull()
         {
             var claim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (!string.IsNullOrEmpty(claim) && int.TryParse(claim, out var accountId))
             {
                 return accountId;
             }
-            return 1;
+            return null;
         }
+
+        private int GetCurrentAccountId() => GetCurrentAccountIdOrNull() ?? 0;
 
 
 
@@ -744,7 +763,7 @@ namespace Webstore.Controllers
             return Json(results);
         }
 
-        // GET: /Shop/OrderHistory - Lịch sử đơn hàng
+        // GET: /Shop/OrderHistory - Lịch sử đơn hàng (member only)
         public async Task<IActionResult> OrderHistory()
         {
             if (User.Identity?.IsAuthenticated != true)
@@ -752,26 +771,26 @@ namespace Webstore.Controllers
                 return RedirectToAction("Login", "Auth");
             }
 
-            var accountId = GetCurrentAccountId();
+            var accountId = GetCurrentAccountIdOrNull() ?? 0;
             var orders = await _orderService.GetOrderHistoryAsync(accountId);
 
             return View(orders);
         }
 
-        // GET: /Shop/OrderDetail/{id} - Chi tiết đơn hàng
+        // GET: /Shop/OrderDetail/{id} - Chi tiết đơn hàng (guest & member)
         public async Task<IActionResult> OrderDetail(int id, string? payment = null)
         {
-            if (User.Identity?.IsAuthenticated != true)
-            {
-                return RedirectToAction("Login", "Auth");
-            }
-
-            var accountId = GetCurrentAccountId();
-            var order = await _orderService.GetOrderDetailsAsync(id, accountId);
+            var accountId = GetCurrentAccountIdOrNull();
+            var order = await _orderService.GetOrderByIdAsync(id);
 
             if (order == null)
             {
                 return NotFound();
+            }
+
+            if (accountId != null && order.AccountId != null && accountId != order.AccountId)
+            {
+                return RedirectToAction("Login", "Auth");
             }
 
             ViewBag.PaymentResult = payment;

@@ -10,7 +10,6 @@ namespace Webstore.Controllers
     public class AccountsController : Controller
     {
         private readonly ApplicationDbContext _context;
-        private static readonly string[] Roles = new[] { "Customer", "Admin", "Employee" };
 
         public AccountsController(ApplicationDbContext context)
         {
@@ -20,7 +19,7 @@ namespace Webstore.Controllers
         // GET: /Accounts
         public IActionResult Index(string? search, string? sortOrder, int pageNumber = 1, int pageSize = 10)
         {
-            var query = _context.Accounts.AsQueryable();
+            var query = _context.Accounts.Include(a => a.Role).AsQueryable();
             if (!string.IsNullOrWhiteSpace(search))
             {
                 query = query.Where(a => a.Username.Contains(search)
@@ -41,8 +40,8 @@ namespace Webstore.Controllers
                 "fullname_desc" => query.OrderByDescending(a => a.FullName),
                 "email" => query.OrderBy(a => a.Email),
                 "email_desc" => query.OrderByDescending(a => a.Email),
-                "role" => query.OrderBy(a => a.Role),
-                "role_desc" => query.OrderByDescending(a => a.Role),
+                "role" => query.OrderBy(a => a.Role != null ? a.Role.RoleName : string.Empty),
+                "role_desc" => query.OrderByDescending(a => a.Role != null ? a.Role.RoleName : string.Empty),
                 _ => query.OrderBy(a => a.Username)
             };
 
@@ -56,24 +55,31 @@ namespace Webstore.Controllers
         // GET: /Accounts/Create
         public IActionResult Create()
         {
-            ViewBag.Roles = Roles;
+            ViewBag.Roles = _context.Roles.OrderBy(r => r.RoleName).ToList();
             return View();
         }
 
         // POST: /Accounts/Create
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> Create([Bind("Username,PasswordHash,Email,FullName,Phone,Address,Role")] Account account)
+        public async Task<IActionResult> Create([Bind("Username,Email,FullName,Phone,Address,RoleId")] Account account, string password, bool isActive = true)
         {
-            ViewBag.Roles = Roles;
+            ViewBag.Roles = await _context.Roles.OrderBy(r => r.RoleName).ToListAsync();
             if (!ModelState.IsValid)
             {
                 return View(account);
             }
 
-            if (!Roles.Contains(account.Role))
+            if (string.IsNullOrWhiteSpace(password) || password.Length < 6)
             {
-                ModelState.AddModelError("Role", "Vai trò không hợp lệ");
+                ModelState.AddModelError("password", "Mật khẩu phải có ít nhất 6 ký tự");
+                return View(account);
+            }
+
+            var roleExists = await _context.Roles.AnyAsync(r => r.RoleId == account.RoleId);
+            if (!roleExists)
+            {
+                ModelState.AddModelError("RoleId", "Vai trò không hợp lệ");
                 return View(account);
             }
 
@@ -84,6 +90,8 @@ namespace Webstore.Controllers
                 return View(account);
             }
 
+            account.PasswordHash = Webstore.Models.Security.PasswordHasher.HashPassword(password);
+            if (account.IsActive == null) account.IsActive = isActive;
             _context.Add(account);
             await _context.SaveChangesAsync();
             TempData["Success"] = "Tạo tài khoản thành công";
@@ -98,27 +106,28 @@ namespace Webstore.Controllers
             var account = await _context.Accounts.FindAsync(id);
             if (account == null) return NotFound();
 
-            ViewBag.Roles = Roles;
+            ViewBag.Roles = await _context.Roles.OrderBy(r => r.RoleName).ToListAsync();
             return View(account);
         }
 
         // POST: /Accounts/Edit/5
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> Edit(int id, [Bind("AccountId,Username,PasswordHash,Email,FullName,Phone,Address,Role")] Account account)
+        public async Task<IActionResult> Edit(int id, [Bind("AccountId,Username,Email,FullName,Phone,Address,RoleId,IsActive")] Account account, string? newPassword)
         {
             if (id != account.AccountId) return NotFound();
 
-            ViewBag.Roles = Roles;
+            ViewBag.Roles = await _context.Roles.OrderBy(r => r.RoleName).ToListAsync();
 
             if (!ModelState.IsValid)
             {
                 return View(account);
             }
 
-            if (!Roles.Contains(account.Role))
+            var roleExists = await _context.Roles.AnyAsync(r => r.RoleId == account.RoleId);
+            if (!roleExists)
             {
-                ModelState.AddModelError("Role", "Vai trò không hợp lệ");
+                ModelState.AddModelError("RoleId", "Vai trò không hợp lệ");
                 return View(account);
             }
 
@@ -129,9 +138,30 @@ namespace Webstore.Controllers
                 return View(account);
             }
 
+            if (!string.IsNullOrWhiteSpace(newPassword) && newPassword.Length < 6)
+            {
+                ModelState.AddModelError("newPassword", "Mật khẩu mới phải có ít nhất 6 ký tự");
+                return View(account);
+            }
+
             try
             {
-                _context.Update(account);
+                var existing = await _context.Accounts.FindAsync(id);
+                if (existing == null) return NotFound();
+
+                existing.Username = account.Username;
+                existing.Email = account.Email;
+                existing.FullName = account.FullName;
+                existing.Phone = account.Phone;
+                existing.Address = account.Address;
+                existing.RoleId = account.RoleId;
+                existing.IsActive = account.IsActive;
+
+                if (!string.IsNullOrWhiteSpace(newPassword))
+                {
+                    existing.PasswordHash = Webstore.Models.Security.PasswordHasher.HashPassword(newPassword);
+                }
+
                 await _context.SaveChangesAsync();
                 TempData["Success"] = "Cập nhật tài khoản thành công";
             }

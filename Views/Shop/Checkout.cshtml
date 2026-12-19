@@ -3,7 +3,7 @@
     ViewData["Title"] = "Thanh toán";
     Layout = "_ShopLayout";
     var isSandboxPayment = ViewBag.IsSandboxPayment is bool b && b;
-    var total = Model.Sum(c => (c.Product?.Price ?? 0m) * c.Quantity);
+    var total = Model.Sum(c => (c.VariantId.HasValue && c.Variant != null ? c.Variant.Price : (c.Product?.Price ?? 0m)) * c.Quantity);
     var transferCode = "WEBSTORE" + DateTime.Now.ToString("yyyyMMddHHmmss");
     var paymentInfo = ViewBag.PaymentInfo ?? new
     {
@@ -22,6 +22,10 @@
     }
     var qrApiUrl = $"https://img.vietqr.io/image/{qrBankBin}-{qrAccountNo}-compact2.png?amount={qrAmount}&addInfo={Uri.EscapeDataString(transferCode)}&accountName={Uri.EscapeDataString(paymentInfo.AccountName)}";
 }
+
+<form id="checkoutAntiForgeryForm" style="display:none;">
+    @Html.AntiForgeryToken()
+</form>
 
 <!-- Page Header -->
 <div class="checkout-header">
@@ -830,8 +834,31 @@
             document.getElementById('step1-indicator').classList.add('completed');
             document.getElementById('step2-indicator').classList.add('active');
             document.getElementById('stepLine1').classList.add('active');
-            startPaymentPolling();
+            // Kiểm tra ngay trạng thái thanh toán - nếu đã thanh toán thì chuyển sang step 3
+            checkOrderPaymentStatusOnRestore();
         }
+    }
+
+    function checkOrderPaymentStatusOnRestore() {
+        var orderId = parseInt(sessionStorage.getItem('webstore_last_order_id') || '0');
+        if (!orderId) return;
+        fetch('@Url.Action("CheckOrderPaymentStatus", "Shop")?orderId=' + orderId)
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (data.status === 'Confirmed' || data.status === 'Paid') {
+                    _paymentConfirmed = true;
+                    stopPolling();
+                    document.getElementById('step2-qr').style.display = 'none';
+                    document.getElementById('step3-success').style.display = 'block';
+                    document.getElementById('step2-indicator').classList.remove('active');
+                    document.getElementById('step2-indicator').classList.add('completed');
+                    document.getElementById('step3-indicator').classList.add('active');
+                    document.getElementById('stepLine2').classList.add('active');
+                    document.getElementById('orderCodeDisplay').textContent = '#' + orderId;
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+            })
+            .catch(function () { });
     }
 
     // Restore state on page load
@@ -920,7 +947,10 @@
 
         fetch('@Url.Action("PlaceOrder", "Shop")', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                'RequestVerificationToken': document.querySelector('#checkoutAntiForgeryForm input[name="__RequestVerificationToken"]').value
+            },
             body: JSON.stringify(orderData)
         })
         .then(function (res) {
@@ -928,7 +958,15 @@
             return res.json();
         })
         .then(function (data) {
-            if (!data.success) throw new Error(data.message || 'Đặt hàng thất bại.');
+            if (!data.success) {
+                // Nếu server yêu cầu đăng nhập lại (phiên hết hạn)
+                if (data.requireLogin && data.loginUrl) {
+                    showToast('error', data.message || 'Phiên đăng nhập đã hết hạn.');
+                    setTimeout(function() { window.location.href = data.loginUrl; }, 1500);
+                    return;
+                }
+                throw new Error(data.message || 'Đặt hàng thất bại.');
+            }
 
             _currentOrderId = data.orderId;
             try { sessionStorage.setItem('webstore_last_order_id', data.orderId); } catch (e) { }
@@ -1034,7 +1072,10 @@
         if (orderId > 0) {
             fetch('@Url.Action("ConfirmPayment", "Shop")', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'RequestVerificationToken': document.querySelector('#checkoutAntiForgeryForm input[name="__RequestVerificationToken"]').value
+                },
                 body: 'orderId=' + orderId
             })
             .then(function (r) { return r.json(); })
@@ -1090,7 +1131,7 @@
     }
 
     // =====================================================
-    // STEP 2: Manual confirm (fallback button)
+    // STEP 2: Manual confirm (khách bấm "Tôi đã chuyển khoản")
     // =====================================================
     function confirmPaymentManual() {
         var btn = document.getElementById('btnConfirmedPayment');
@@ -1107,17 +1148,17 @@
 
         fetch('@Url.Action("ConfirmPayment", "Shop")', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'RequestVerificationToken': document.querySelector('#checkoutAntiForgeryForm input[name="__RequestVerificationToken"]').value
+            },
             body: 'orderId=' + orderId
         })
         .then(function (r) { return r.json(); })
         .then(function (data) {
-            if (data.success || (data.message && data.message.indexOf('đã được xác nhận') >= 0)) {
-                _paymentConfirmed = true;
-                var overlay = document.getElementById('qrPaidOverlay');
-                if (overlay) overlay.style.display = 'flex';
-                setDetectStatus('paid', '✓ Xác nhận thành công!');
-                setTimeout(showSuccessStep, 1000);
+            if (data.success) {
+                // Chuyển sang trạng thái chờ admin xác nhận
+                showAwaitingConfirmation(orderId, data.message);
             } else {
                 showToast('error', data.message || 'Xác nhận thất bại.');
                 if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-check me-2"></i>Tôi đã chuyển khoản'; }
@@ -1127,6 +1168,42 @@
             showToast('error', 'Lỗi kết nối. Vui lòng thử lại.');
             if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-check me-2"></i>Tôi đã chuyển khoản'; }
         });
+    }
+
+    // Hiển thị trạng thái chờ admin xác nhận
+    function showAwaitingConfirmation(orderId, message) {
+        var step2 = document.getElementById('step2-qr');
+        if (!step2) return;
+
+        step2.querySelector('.checkout-card-body').innerHTML = `
+            <div class="text-center py-4">
+                <div style="width:80px;height:80px;border-radius:50%;background:linear-gradient(135deg,#f59e0b,#fbbf24);display:flex;align-items:center;justify-content:center;margin:0 auto 20px;font-size:2.5rem;color:white;">
+                    <i class="fas fa-hourglass-half"></i>
+                </div>
+                <h4 class="mb-2">Đã gửi yêu cầu!</h4>
+                <p class="text-muted mb-1">Mã đơn hàng: <strong class="text-primary">#${orderId}</strong></p>
+                <p class="text-muted mb-3">${message}</p>
+                <div class="alert alert-warning d-inline-block mb-3">
+                    <i class="fas fa-info-circle me-2"></i>
+                    Admin đang xác nhận thanh toán của bạn. Vui lòng chờ và kiểm tra email/số điện thoại.
+                </div>
+                <div class="mt-3">
+                    <a href="/Shop/OrderDetail/${orderId}" class="btn btn-primary">
+                        <i class="fas fa-eye me-2"></i>Xem chi tiết đơn hàng
+                    </a>
+                    <a href="/" class="btn btn-outline-secondary ms-2">
+                        <i class="fas fa-home me-2"></i>Về trang chủ
+                    </a>
+                </div>
+            </div>
+        `;
+
+        var bar = document.getElementById('paymentDetectBar');
+        var pulse = document.getElementById('detectPulse');
+        var timer = document.getElementById('detectTimer');
+        if (bar) bar.style.display = 'none';
+        if (pulse) pulse.style.display = 'none';
+        if (timer) timer.style.display = 'none';
     }
 
     // =====================================================
