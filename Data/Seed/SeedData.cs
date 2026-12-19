@@ -11,6 +11,21 @@ namespace Webstore.Data
     {
         public static async Task SeedAsync(ApplicationDbContext context)
         {
+            // An toàn cho dữ liệu thật: nếu database đã có tài khoản thì KHÔNG xoá/seed lại.
+            // Chỉ seed khi database trống (lần chạy đầu) hoặc khi admin chủ động reset (SeedController).
+            if (await context.Accounts.AnyAsync())
+            {
+                return;
+            }
+
+            await ResetAndSeedAsync(context);
+        }
+
+        /// <summary>
+        /// Xoá toàn bộ dữ liệu và seed lại. Chỉ dùng khi database trống hoặc admin gọi ResetData.
+        /// </summary>
+        public static async Task ResetAndSeedAsync(ApplicationDbContext context)
+        {
             // Reset dữ liệu cũ theo thứ tự chuẩn để tránh lỗi Foreign Key
             await context.Database.ExecuteSqlRawAsync("DELETE FROM Cart_Items");
             await context.Database.ExecuteSqlRawAsync("DELETE FROM Carts");

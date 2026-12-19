@@ -345,10 +345,10 @@ namespace Webstore.Controllers
             var transactionStatus = data.GetValueOrDefault("vnp_TransactionStatus");
             var isSuccess = responseCode == "00" && transactionStatus == "00";
 
-                await _orderService.UpdateOrderStatusAsync(orderId, "Confirmed");
-
             if (isSuccess)
             {
+                await _orderService.UpdateOrderStatusAsync(orderId, "Confirmed");
+
                 var accId = GetCurrentAccountIdOrNull();
                 if (accId == null || order.AccountId == null || accId == order.AccountId)
                 {

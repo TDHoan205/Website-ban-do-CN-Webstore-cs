@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Webstore.Data;
 using Webstore.Models;
+using Webstore.Services;
 
 namespace Webstore.Controllers
 {
@@ -10,10 +11,12 @@ namespace Webstore.Controllers
     public class OrdersController : Controller
     {
         private readonly ApplicationDbContext _context;
+        private readonly IOrderService _orderService;
 
-        public OrdersController(ApplicationDbContext context)
+        public OrdersController(ApplicationDbContext context, IOrderService orderService)
         {
             _context = context;
+            _orderService = orderService;
         }
 
         // GET: /Orders
@@ -141,8 +144,13 @@ namespace Webstore.Controllers
                 return Json(new { success = false, message = "Trạng thái không hợp lệ." });
             }
 
-            order.Status = status;
-            await _context.SaveChangesAsync();
+            if (order.Status != status && !OrderStatus.CanTransitionTo(order.Status, status))
+            {
+                return Json(new { success = false, message = $"Không thể chuyển từ '{OrderStatus.GetDisplayName(order.Status)}' sang '{OrderStatus.GetDisplayName(status)}'." });
+            }
+
+            // Dùng service để khi huỷ đơn thì hoàn kho đúng cách
+            await _orderService.UpdateOrderStatusAsync(orderId, status);
 
             var displayName = OrderStatus.GetDisplayName(status);
             return Json(new { success = true, message = $"Cập nhật trạng thái thành: {displayName}", status, displayName });

@@ -12,10 +12,25 @@ namespace Webstore.Services
         private readonly IMemoryCache _cache;
         private static readonly TimeSpan DefaultCacheDuration = TimeSpan.FromMinutes(5);
 
+        // Dùng change token để invalidate toàn bộ cache sản phẩm/danh mục/filter cùng lúc.
+        // static vì mỗi request có 1 instance ProductService nhưng dùng chung IMemoryCache.
+        private static readonly object CacheTokenLock = new();
+        private static CancellationTokenSource _productCacheCts = new();
+
         public ProductService(ApplicationDbContext context, IMemoryCache cache)
         {
             _context = context;
             _cache = cache;
+        }
+
+        private void SetCache<T>(string key, T value, TimeSpan duration)
+        {
+            CancellationToken token;
+            lock (CacheTokenLock) token = _productCacheCts.Token;
+
+            var options = new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = duration };
+            options.AddExpirationToken(new Microsoft.Extensions.Primitives.CancellationChangeToken(token));
+            _cache.Set(key, value, options);
         }
 
         public async Task<PagedList<Product>> GetProductsAsync(string? search, int? categoryId, string? sortBy, int page, int pageSize, decimal? minPrice = null, decimal? maxPrice = null, string? filter = null)
@@ -117,7 +132,7 @@ namespace Webstore.Services
 
             if (product != null)
             {
-                _cache.Set(cacheKey, product, DefaultCacheDuration);
+                SetCache(cacheKey, product, DefaultCacheDuration);
             }
 
             return product;
@@ -167,7 +182,7 @@ namespace Webstore.Services
 
             // Remove Distinct and use proper pagination - distinct before orderby can cause issues
             var products = await query.Take(count).ToListAsync();
-            _cache.Set(cacheKey, products, DefaultCacheDuration);
+            SetCache(cacheKey, products, DefaultCacheDuration);
 
             return products;
         }
@@ -186,7 +201,7 @@ namespace Webstore.Services
                 .Where(c => _context.Products.Any(p => p.CategoryId == c.CategoryId))
                 .ToListAsync();
 
-            _cache.Set(cacheKey, categories, TimeSpan.FromMinutes(15));
+            SetCache(cacheKey, categories, TimeSpan.FromMinutes(15));
 
             return categories;
         }
@@ -255,7 +270,7 @@ namespace Webstore.Services
                 MaxPrice = maxPrice
             };
 
-            _cache.Set(cacheKey, filters, DefaultCacheDuration);
+            SetCache(cacheKey, filters, DefaultCacheDuration);
 
             return filters;
         }
@@ -384,7 +399,7 @@ namespace Webstore.Services
                 dto.AllImages = allImages;
             }
 
-            _cache.Set(cacheKey, dto, DefaultCacheDuration);
+            SetCache(cacheKey, dto, DefaultCacheDuration);
             return dto;
         }
 
@@ -452,8 +467,15 @@ namespace Webstore.Services
 
         private void InvalidateProductCache()
         {
-            _cache.Remove("all_categories");
-            _cache.Remove("filters_");
+            // Huỷ token cũ → mọi entry cache gắn token này hết hiệu lực ngay lập tức
+            // (product_{id}, product_detail_{id}, featured_*, all_categories, filters_*).
+            lock (CacheTokenLock)
+            {
+                var old = _productCacheCts;
+                _productCacheCts = new CancellationTokenSource();
+                old.Cancel();
+                old.Dispose();
+            }
         }
     }
 }

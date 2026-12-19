@@ -69,7 +69,7 @@ namespace Webstore.Controllers
                 await _context.SaveChangesAsync();
 
                 // Thêm lại dữ liệu mẫu
-                await SeedData.SeedAsync(_context);
+                await SeedData.ResetAndSeedAsync(_context);
 
                 TempData["Success"] = "Đã thêm tài khoản mẫu thành công!";
             }
