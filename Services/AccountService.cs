@@ -93,6 +93,10 @@ namespace Webstore.Services
                 {
                     account.RoleId = customerRole.RoleId;
                 }
+                else
+                {
+                    throw new InvalidOperationException("Chưa có vai trò Customer trong hệ thống.");
+                }
             }
 
             await _accountRepository.AddAsync(account);

@@ -89,15 +89,9 @@ namespace Webstore.Services
                         UnitPrice = Math.Round(unitPrice, 2)
                     });
 
-                    // Trừ tồn kho (Inventory ưu tiên, sau đó variant/product)
-                    var inventory = await _context.Inventory.FirstOrDefaultAsync(i => i.ProductId == item.ProductId);
-                    if (inventory != null)
-                    {
-                        if (inventory.StockQuantity < item.Quantity)
-                            throw new InvalidOperationException($"Sản phẩm không đủ tồn kho (còn {inventory.StockQuantity}).");
-                        inventory.StockQuantity -= item.Quantity;
-                        inventory.LastUpdated = DateTime.Now;
-                    }
+                    // Trừ tồn kho ở MỘT nguồn duy nhất theo thứ tự ưu tiên: Variant -> Inventory -> Product
+                    // (tránh trừ trùng ở nhiều bảng gây lệch tồn kho)
+                    bool deducted = false;
 
                     if (item.VariantId.HasValue)
                     {
@@ -107,13 +101,29 @@ namespace Webstore.Services
                             if (variant.StockQuantity < item.Quantity)
                                 throw new InvalidOperationException($"Biến thể không đủ tồn kho (còn {variant.StockQuantity}).");
                             variant.StockQuantity -= item.Quantity;
+                            deducted = true;
                         }
                     }
 
-                    var product = await _context.Products.FindAsync(item.ProductId);
-                    if (product != null && product.StockQuantity >= item.Quantity)
+                    var inventory = await _context.Inventory.FirstOrDefaultAsync(i => i.ProductId == item.ProductId);
+                    if (!deducted && inventory != null)
                     {
-                        product.StockQuantity -= item.Quantity;
+                        if (inventory.StockQuantity < item.Quantity)
+                            throw new InvalidOperationException($"Sản phẩm không đủ tồn kho (còn {inventory.StockQuantity}).");
+                        inventory.StockQuantity -= item.Quantity;
+                        inventory.LastUpdated = DateTime.Now;
+                        deducted = true;
+                    }
+
+                    if (!deducted)
+                    {
+                        var product = await _context.Products.FindAsync(item.ProductId);
+                        if (product != null)
+                        {
+                            if (product.StockQuantity < item.Quantity)
+                                throw new InvalidOperationException($"Sản phẩm không đủ tồn kho (còn {product.StockQuantity}).");
+                            product.StockQuantity -= item.Quantity;
+                        }
                     }
 
                     _context.ReceiptShipments.Add(new ReceiptShipment
@@ -201,12 +211,61 @@ namespace Webstore.Services
         public async Task UpdateOrderStatusAsync(int orderId, string status)
         {
             var order = await _orderRepo.GetByIdAsync(orderId);
-            if (order != null)
+            if (order == null) return;
+
+            var wasCancelled = order.Status == "Cancelled";
+            order.Status = status;
+            _orderRepo.Update(order);
+            await _orderRepo.SaveChangesAsync();
+
+            // Hoàn kho khi đơn chuyển sang "Cancelled" (chỉ hoàn 1 lần)
+            if (!wasCancelled && status == "Cancelled")
             {
-                order.Status = status;
-                _orderRepo.Update(order);
-                await _orderRepo.SaveChangesAsync();
+                await RestoreStockForOrderAsync(orderId);
             }
+        }
+
+        /// <summary>
+        /// Hoàn lại tồn kho cho các sản phẩm trong đơn hàng (dùng khi huỷ đơn).
+        /// </summary>
+        private async Task RestoreStockForOrderAsync(int orderId)
+        {
+            var orderItems = await _context.OrderItems
+                .Where(oi => oi.OrderId == orderId)
+                .ToListAsync();
+
+            if (!orderItems.Any()) return;
+
+            foreach (var item in orderItems)
+            {
+                if (item.VariantId.HasValue)
+                {
+                    var variant = await _context.ProductVariants.FindAsync(item.VariantId.Value);
+                    if (variant != null) variant.StockQuantity += item.Quantity;
+                }
+
+                var inventory = await _context.Inventory.FirstOrDefaultAsync(i => i.ProductId == item.ProductId);
+                if (inventory != null)
+                {
+                    inventory.StockQuantity += item.Quantity;
+                    inventory.LastUpdated = DateTime.Now;
+                }
+
+                var product = await _context.Products.FindAsync(item.ProductId);
+                if (product != null) product.StockQuantity += item.Quantity;
+
+                // Ghi log nhập kho hoàn trả để có dấu vết
+                _context.ReceiptShipments.Add(new ReceiptShipment
+                {
+                    ProductId = item.ProductId,
+                    MovementType = "Receipt",
+                    Quantity = item.Quantity,
+                    MovementDate = DateTime.Now,
+                    RelatedOrderId = orderId
+                });
+            }
+
+            await _context.SaveChangesAsync();
         }
     }
 }

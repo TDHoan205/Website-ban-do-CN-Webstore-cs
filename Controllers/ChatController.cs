@@ -62,32 +62,18 @@ namespace Webstore.Controllers
 
             try
             {
-                // Get current account ID and verify it exists in database
+                // Chỉ tin accountId từ phiên đăng nhập (claim), KHÔNG tin accountId do client gửi lên
                 var currentAccountId = GetCurrentAccountId();
-                
-                // If accountId is provided but doesn't exist in database, treat as guest
-                if (request.AccountId.HasValue)
+                int? sessionAccountId = null;
+                if (currentAccountId.HasValue &&
+                    await _context.Accounts.AnyAsync(a => a.AccountId == currentAccountId.Value))
                 {
-                    var accountExists = await _context.Accounts.AnyAsync(a => a.AccountId == request.AccountId.Value);
-                    if (!accountExists)
-                    {
-                        request.AccountId = null;
-                    }
-                }
-                
-                // Use current account only if valid
-                if (request.AccountId == null && currentAccountId.HasValue)
-                {
-                    var currentAccountExists = await _context.Accounts.AnyAsync(a => a.AccountId == currentAccountId.Value);
-                    if (currentAccountExists)
-                    {
-                        request.AccountId = currentAccountId;
-                    }
+                    sessionAccountId = currentAccountId;
                 }
 
                 // Get or create session
                 var sessionId = request.SessionId ?? Guid.NewGuid();
-                var session = await GetOrCreateSession(sessionId, request.AccountId);
+                var session = await GetOrCreateSession(sessionId, sessionAccountId);
 
                 // Save user message
                 var userMessage = new ChatMessage
@@ -168,6 +154,11 @@ namespace Webstore.Controllers
         [HttpGet]
         public async Task<IActionResult> GetHistory(Guid sessionId)
         {
+            if (!await CanAccessSessionAsync(sessionId))
+            {
+                return Json(new { success = false, error = "Bạn không có quyền truy cập phiên chat này." });
+            }
+
             var messages = await _context.ChatMessages
                 .Where(m => m.SessionId == sessionId)
                 .OrderBy(m => m.CreatedAt)
@@ -193,6 +184,11 @@ namespace Webstore.Controllers
             if (request.SessionId == Guid.Empty)
             {
                 return Json(new { success = false, error = "Session không hợp lệ" });
+            }
+
+            if (!await CanAccessSessionAsync(request.SessionId))
+            {
+                return Json(new { success = false, error = "Bạn không có quyền truy cập phiên chat này." });
             }
 
             var session = await _context.ChatSessions
@@ -390,6 +386,11 @@ namespace Webstore.Controllers
         [HttpGet]
         public async Task<IActionResult> GetNewMessages(Guid sessionId, int? lastMessageId)
         {
+            if (!await CanAccessSessionAsync(sessionId))
+            {
+                return Json(new { success = false, error = "Bạn không có quyền truy cập phiên chat này." });
+            }
+
             var query = _context.ChatMessages
                 .Where(m => m.SessionId == sessionId);
 
@@ -487,6 +488,7 @@ namespace Webstore.Controllers
         private async Task<ChatSession> GetOrCreateSession(Guid sessionId, int? accountId)
         {
             var session = await _context.ChatSessions.FindAsync(sessionId);
+
             if (session == null)
             {
                 session = new ChatSession
@@ -499,10 +501,9 @@ namespace Webstore.Controllers
                 _context.ChatSessions.Add(session);
                 await _context.SaveChangesAsync();
             }
-
-            if (session.AccountId == null && accountId.HasValue)
+            else if (session.AccountId == null && accountId.HasValue)
             {
-                // Verify account exists before updating
+                // Chỉ gán account cho phiên guest khi account thực sự tồn tại
                 var accountExists = await _context.Accounts.AnyAsync(a => a.AccountId == accountId.Value);
                 if (accountExists)
                 {
@@ -523,6 +524,21 @@ namespace Webstore.Controllers
             }
 
             return HttpContext.Session.GetInt32("AccountId");
+        }
+
+        /// <summary>
+        /// Kiểm tra quyền truy cập một phiên chat: admin, chủ phiên, hoặc phiên ẩn danh (guest).
+        /// </summary>
+        private async Task<bool> CanAccessSessionAsync(Guid sessionId)
+        {
+            if (IsAdminUser()) return true;
+
+            var session = await _context.ChatSessions.FindAsync(sessionId);
+            if (session == null) return false;
+            if (session.AccountId == null) return true; // phiên guest - chỉ ai có GUID mới biết
+
+            var currentAccountId = GetCurrentAccountId();
+            return currentAccountId.HasValue && currentAccountId.Value == session.AccountId.Value;
         }
 
         private bool IsAdminUser()

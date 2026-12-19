@@ -129,6 +129,12 @@ namespace Webstore.Controllers
 
             try
             {
+                // Chống mass-assignment: người đăng ký công khai LUÔN là Customer, không thể tự chọn RoleId/IsActive/PasswordHash
+                input.AccountId = 0;
+                input.RoleId = 0;          // 0 => AccountService gán vai trò "Customer"
+                input.IsActive = true;
+                input.PasswordHash = string.Empty;
+
                 await _accountService.RegisterAsync(input, password);
 
                 TempData["Success"] = "Đăng ký thành công, vui lòng đăng nhập";

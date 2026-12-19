@@ -464,7 +464,16 @@ namespace Webstore.Controllers
         /// <summary>Save a file upload (IFormFile) to disk and return URL</summary>
         private async Task<string> SaveImage(IFormFile imageFile)
         {
-            string uniqueFileName = Guid.NewGuid().ToString() + "_" + imageFile.FileName;
+            const long maxImageBytes = 5 * 1024 * 1024; // 5MB
+            var allowedExtensions = new[] { ".jpg", ".jpeg", ".png", ".gif", ".webp" };
+
+            var ext = Path.GetExtension(imageFile.FileName).ToLowerInvariant();
+            if (!allowedExtensions.Contains(ext))
+                throw new InvalidOperationException("Chỉ chấp nhận ảnh định dạng JPG, PNG, GIF hoặc WEBP.");
+            if (imageFile.Length > maxImageBytes)
+                throw new InvalidOperationException("Ảnh vượt quá dung lượng cho phép (tối đa 5MB).");
+
+            string uniqueFileName = Guid.NewGuid().ToString() + ext;
             string uploadsFolder = Path.Combine(_hostEnvironment.WebRootPath, "images", "products");
             if (!Directory.Exists(uploadsFolder)) Directory.CreateDirectory(uploadsFolder);
 
@@ -479,6 +488,7 @@ namespace Webstore.Controllers
         /// <summary>Save a base64 data URL to disk and return URL (for JS-uploaded images)</summary>
         private async Task<string> SaveBase64Image(string dataUrl)
         {
+            const long maxImageBytes = 5 * 1024 * 1024; // 5MB
             if (string.IsNullOrEmpty(dataUrl)) return string.Empty;
 
             // dataUrl format: "data:image/png;base64,xxxxx"
@@ -488,19 +498,55 @@ namespace Webstore.Controllers
             var header = parts[0]; // e.g. "data:image/png;base64"
             var base64Data = parts[1];
 
+            // Chỉ chấp nhận ảnh
+            if (!header.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Dữ liệu tải lên không phải là ảnh.");
+
             // Determine extension from header
             string ext = ".png";
             if (header.Contains("jpeg") || header.Contains("jpg")) ext = ".jpg";
             else if (header.Contains("gif")) ext = ".gif";
             else if (header.Contains("webp")) ext = ".webp";
 
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(base64Data);
+            }
+            catch (FormatException)
+            {
+                throw new InvalidOperationException("Dữ liệu ảnh không hợp lệ.");
+            }
+
+            if (bytes.LongLength > maxImageBytes)
+                throw new InvalidOperationException("Ảnh vượt quá dung lượng cho phép (tối đa 5MB).");
+
+            // Kiểm tra magic bytes để chắc chắn là ảnh thật
+            if (!IsImageBytes(bytes))
+                throw new InvalidOperationException("Tệp tải lên không phải là ảnh hợp lệ.");
+
             string uniqueFileName = Guid.NewGuid().ToString() + ext;
             string uploadsFolder = Path.Combine(_hostEnvironment.WebRootPath, "images", "products");
             if (!Directory.Exists(uploadsFolder)) Directory.CreateDirectory(uploadsFolder);
 
             string filePath = Path.Combine(uploadsFolder, uniqueFileName);
-            await System.IO.File.WriteAllBytesAsync(filePath, Convert.FromBase64String(base64Data));
+            await System.IO.File.WriteAllBytesAsync(filePath, bytes);
             return "/images/products/" + uniqueFileName;
+        }
+
+        private static bool IsImageBytes(byte[] b)
+        {
+            if (b.Length < 4) return false;
+            // JPEG
+            if (b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return true;
+            // PNG
+            if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true;
+            // GIF
+            if (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) return true;
+            // WEBP: RIFF....WEBP
+            if (b.Length >= 12 && b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 &&
+                b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) return true;
+            return false;
         }
 
         private void DeleteImage(string imageUrl)

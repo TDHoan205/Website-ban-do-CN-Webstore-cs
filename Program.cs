@@ -37,12 +37,12 @@ namespace Webstore
                     options.SerializerSettings.ReferenceLoopHandling = Newtonsoft.Json.ReferenceLoopHandling.Ignore;
                 });
 
-            // Configure FormOptions to allow large base64 strings
+            // Configure FormOptions cho phép ảnh base64 nhưng vẫn có giới hạn an toàn
             builder.Services.Configure<FormOptions>(options =>
             {
-                options.ValueLengthLimit = int.MaxValue; // Avoid 4MB limit for base64 variant images
-                options.MultipartBodyLengthLimit = 512L * 1024 * 1024; // 512MB
-                options.MemoryBufferThreshold = int.MaxValue;
+                options.ValueLengthLimit = 20 * 1024 * 1024;      // 20MB cho field base64
+                options.MultipartBodyLengthLimit = 50L * 1024 * 1024; // 50MB cho toàn request
+                options.MemoryBufferThreshold = 1024 * 1024;       // buffer tối đa 1MB trong RAM
             });
 
             // Add session support
